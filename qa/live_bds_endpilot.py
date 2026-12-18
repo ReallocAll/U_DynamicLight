@@ -117,12 +117,15 @@ async def main():
             if head_events:
                 assert head_events[-1]["runtime_id"] != LIGHT, (
                     f"{block}: final head packet is fake light: {head_events}")
-            before = len(LOG.read_text(errors="replace"))
-            send_console(f"testforblock 0 71 0 {block}")
-            await asyncio.sleep(.5)
-            output = LOG.read_text(errors="replace")[before:]
-            assert "Successfully found the block at 0,71,0." in output, (
-                f"{block}: real BDS head block did not persist: {output[-600:]}")
+            # Ask the real server as the connected EndPilot player rather
+            # than reading GNU screen's asynchronously flushed log file.
+            feedback = await bot.execute_command(
+                f"/testforblock 0 71 0 {block}", timeout=8)
+            response = str(feedback.body.message)
+            print("TESTFORBLOCK_FEEDBACK", block, response[:400], flush=True)
+            assert ("Successfully found" in response
+                    or "commands.testforblock.success" in response), (
+                f"{block}: real BDS head block did not persist: {response}")
             print("WORLD_BLOCK_PRESERVED", block, flush=True)
 
         await console_step(timeline, "clear-before-double-door",
