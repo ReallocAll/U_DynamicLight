@@ -1,0 +1,65 @@
+name: TEMP real BDS and EndPilot QA
+on:
+  push:
+    branches: [qa/live-bds-endpilot-20261218]
+permissions:
+  contents: read
+jobs:
+  real-bds-endpilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install headless client and BDS server dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq screen unzip
+          python -m pip install -q --upgrade pip
+          python -m pip install -q 'endstone==0.11.18' .
+          python -m pip install -q 'endpilot[nethernet] @ git+https://github.com/ReallocAll/endpilot.git@11eeecd82873958fc6d3f4d75d6ac98b9e9c5f4f'
+          python -c 'import endstone, endpilot; print("Dependencies import successfully")'
+      - name: Download official BDS 26.71.1 and configure isolated world
+        run: |
+          set -euo pipefail
+          mkdir -p bds
+          curl -fSL --retry 3 -A 'Mozilla/5.0' -o /tmp/bedrock-26.71.zip 'https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-1.26.71.1.zip'
+          unzip -q /tmp/bedrock-26.71.zip -d bds
+          chmod +x bds/bedrock_server
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("bds/server.properties")
+          src=p.read_text()
+          props={"server-name":"EndPilot-DLight-QA","gamemode":"creative","difficulty":"peaceful","online-mode":"false","allow-list":"false","allow-cheats":"true","server-port":"19347","server-portv6":"19348","transport":"nethernet","enable-lan-visibility":"false","sendcommandfeedback":"true","default-player-permission-level":"operator","max-players":"3","level-name":"QATemporaryWorld"}
+          lines=[line for line in src.splitlines() if not any(line.startswith(k+"=") for k in props)]
+          p.write_text("\n".join(lines+[f"{k}={v}" for k,v in props.items()])+"\n")
+          print("Configured isolated BDS",p)
+          PY
+      - name: Start actual Endstone and BDS
+        run: |
+          set -euo pipefail
+          screen -dmS dlightqa -L -Logfile "$GITHUB_WORKSPACE/qa-bds.log" bash -lc "cd '$GITHUB_WORKSPACE' && endstone -y -s bds"
+          sleep 4
+          screen -ls
+      - name: Real EndPilot packet and world regression
+        run: |
+          set -euo pipefail
+          python qa/live_bds_endpilot.py
+      - name: Stop BDS cleanly
+        if: always()
+        run: |
+          screen -S dlightqa -p 0 -X stuff "stop$(printf '\r')" || true
+          sleep 3
+          screen -ls || true
+      - name: Upload observed packets and server logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-bds-endpilot-evidence
+          path: |
+            qa-bds.log
+            qa-observations.json
+          if-no-files-found: warn
