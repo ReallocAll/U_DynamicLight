@@ -79,11 +79,28 @@ async def main():
                                  timeline=timeline, chunk_radius=3)
         print("ENDPILOT_JOINED", bot.player_id, "PROTOCOL", 2259, flush=True)
         await asyncio.sleep(1)
+        # Chunk generation can lag behind the initial NetherNet login.
+        # Keep the test area loaded before using fill/setblock.
+        await console_step(timeline, "preload",
+            ["tickingarea add circle 0 70 0 1 ep_dlight_qa true",
+             "tp LightQA 0.5 85 0.5"], delay=3.5)
+        for attempt in range(3):
+            await console_step(timeline, "build-platform-" + str(attempt),
+                ["fill -3 70 -3 8 75 3 air",
+                 "fill -3 69 -3 8 69 3 stone"], delay=1.1)
+            response = await bot.execute_command(
+                "/testforblock 0 69 0 stone", timeout=8)
+            text = str(response.body.message)
+            print("PLATFORM_CHECK", attempt, text[:240], flush=True)
+            if "commands.testforblock.success" in text:
+                break
+            await asyncio.sleep(2)
+        else:
+            raise AssertionError("BDS never generated the test-area floor")
         await console_step(timeline, "prepare",
-            ["fill -3 70 -3 8 75 3 air",
-             "fill -3 69 -3 8 69 3 stone",
-             "tp LightQA 0.5 70 0.5",
-             "give LightQA torch 1"], delay=1.75)
+            ["tp LightQA 0.5 70 0.5", "give LightQA torch 1"],
+            delay=1.8)
+        print("ENDPILOT_POSITION", bot.position, flush=True)
         # Confirm actual light in the open-air head cell.
         baseline = await console_step(timeline, "open-air",
                                       ["setblock 0 71 0 air"], delay=1.35)
