@@ -36,8 +36,8 @@ if not os.path.exists(lang_dir):
 class u_dynamic_light(Plugin):
     api_version = "0.11"
 
-    # The API has no collision/passability query. Only traverse these known
-    # non-solid blocks; the fake light itself must always occupy real air.
+    # There is no collision/passability query in Endstone. Only traverse known
+    # non-solid blocks; a fake light may occupy real air, never a real block.
     _LIGHT_SEARCH_PASS_THROUGH = frozenset({
         "minecraft:tallgrass", "minecraft:double_plant",  # Legacy block IDs
         "minecraft:short_grass", "minecraft:tall_grass",
@@ -47,14 +47,9 @@ class u_dynamic_light(Plugin):
         "minecraft:peony", "minecraft:vine", "minecraft:glow_lichen",
         "minecraft:seagrass", "minecraft:kelp", "minecraft:kelp_plant",
         "minecraft:water", "minecraft:flowing_water", "minecraft:bubble_column",
+        "minecraft:web", "minecraft:cobweb", "minecraft:deadbush",
     })
-    # Head first, then up (at most two cells), horizontal neighbours, and feet.
-    # Stop each ray at an unknown/solid block. At most eight block reads.
-    _LIGHT_SEARCH_RAYS = (
-        ((0, 1, 0), (0, 2, 0)),
-        ((1, 0, 0),), ((-1, 0, 0),),
-        ((0, 0, 1),), ((0, 0, -1),), ((0, -1, 0),),
-    )
+    _LIGHT_HORIZONTAL = ((1, 0), (-1, 0), (0, 1), (0, -1))
     _LIGHT_REAPPLY_TICKS = 20
 
     def __init__(self):
@@ -312,10 +307,11 @@ class u_dynamic_light(Plugin):
                 else:
                     itemstack_for_offhand = sender.inventory.item_in_main_hand
 
-                    if sender.inventory.item_in_off_hand.type.id == "minecraft:air":
-                        itemstack_for_main_hand = None
-                    else:
-                        itemstack_for_main_hand = sender.inventory.item_in_off_hand
+                    offhand = sender.inventory.item_in_off_hand
+                    itemstack_for_main_hand = (
+                        offhand if offhand is not None and offhand.type.id != "minecraft:air"
+                        else None
+                    )
 
                     sender.inventory.item_in_off_hand = itemstack_for_offhand
                     sender.inventory.item_in_main_hand = itemstack_for_main_hand
@@ -496,19 +492,56 @@ class u_dynamic_light(Plugin):
         location = player.location
         head = [math.floor(location.x), math.floor(location.y + 1), math.floor(location.z)]
         dim = player.dimension
-        block_type = dim.get_block_at(*head).type
-        if block_type == "minecraft:air":
+        head_type = dim.get_block_at(*head).type
+        if head_type == "minecraft:air":
             return head
-        if block_type not in self._LIGHT_SEARCH_PASS_THROUGH:
+        if head_type not in self._LIGHT_SEARCH_PASS_THROUGH:
             return None
-        for ray in self._LIGHT_SEARCH_RAYS:
-            for dx, dy, dz in ray:
-                pos = [head[0] + dx, head[1] + dy, head[2] + dz]
-                block_type = dim.get_block_at(*pos).type
-                if block_type == "minecraft:air":
+
+        # The player's own foot cell produces less displaced light than an
+        # overhead/side cell when stepping into grass or shallow water.
+        feet = [head[0], head[1] - 1, head[2]]
+        feet_type = dim.get_block_at(*feet).type
+        if feet_type == "minecraft:air":
+            return feet
+
+        old = self.recorder.get(player.name)
+        old_pos = old["pos"] if old is not None and old["dim"].name == dim.name else None
+        sides = [[head[0] + dx, head[1], head[2] + dz]
+                 for dx, dz in self._LIGHT_HORIZONTAL]
+        above = [head[0], head[1] + 1, head[2]]
+
+        # Sticky equal-distance anchors avoid left/right/up oscillation.
+        # Normal steady updates need only the head, feet and previous air read.
+        old_type = None
+        if old_pos is not None and (old_pos in sides or old_pos == above):
+            old_type = dim.get_block_at(*old_pos).type
+            if old_type == "minecraft:air":
+                return old_pos
+
+        for pos in sides:
+            if pos != old_pos and dim.get_block_at(*pos).type == "minecraft:air":
+                return pos
+        above_type = old_type if above == old_pos else dim.get_block_at(*above).type
+        if above_type == "minecraft:air":
+            return above
+
+        # If both center blocks are passable, look at the feet plane before
+        # reaching two cells above the head. Never step through solid blocks.
+        if feet_type in self._LIGHT_SEARCH_PASS_THROUGH:
+            feet_sides = [[head[0] + dx, head[1] - 1, head[2] + dz]
+                          for dx, dz in self._LIGHT_HORIZONTAL]
+            if old_pos is not None and old_pos in feet_sides:
+                if dim.get_block_at(*old_pos).type == "minecraft:air":
+                    return old_pos
+            for pos in feet_sides:
+                if pos != old_pos and dim.get_block_at(*pos).type == "minecraft:air":
                     return pos
-                if block_type not in self._LIGHT_SEARCH_PASS_THROUGH:
-                    break
+
+        if above_type in self._LIGHT_SEARCH_PASS_THROUGH:
+            second_above = [head[0], head[1] + 2, head[2]]
+            if dim.get_block_at(*second_above).type == "minecraft:air":
+                return second_above
         return None
 
     def light_manage(self) -> None:
