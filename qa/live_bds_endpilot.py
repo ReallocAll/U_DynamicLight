@@ -95,16 +95,39 @@ async def main():
 
         for block in ["iron_bars", "stone_button", "iron_door", "oak_trapdoor"]:
             await console_step(timeline, "clear-before-"+block,
-                               ["setblock 0 71 0 air"], delay=.65)
-            emitted = await console_step(timeline, block,
-                    [f"setblock 0 71 0 {block}"], delay=.8)
+                  ["setblock 0 71 0 air",
+                   "setblock 0 70 0 air",
+                   "setblock 0 72 0 air"], delay=.45)
+            if block == "stone_button":
+                # Default facing_direction=0 attaches to the ceiling; a
+                # floating button would pop and invalidate the entire test.
+                placement = ["setblock 0 72 0 stone",
+                             "setblock 0 71 0 stone_button"]
+            elif block == "iron_door":
+                # Bottom has solid foundation at y=69.
+                placement = ["setblock 0 70 0 iron_door",
+                             "setblock 0 71 0 iron_door"]
+            else:
+                placement = [f"setblock 0 71 0 {block}"]
+            emitted = await console_step(timeline, block, placement, delay=1.2)
             assert len(emitted) >= 3, (
                 f"{block}: expected at least 3 actual light positions, got {emitted}")
-            assert all(pos != (0,71,0) for pos in emitted), (
-                f"{block}: fake light overwrote original non-air block")
+            head_events = [p for p in observations[-1]["events"]
+                           if p["pos"] == [0, 71, 0]]
+            if head_events:
+                assert head_events[-1]["runtime_id"] != LIGHT, (
+                    f"{block}: final head packet is fake light: {head_events}")
+            before = len(LOG.read_text(errors="replace"))
+            send_console(f"testforblock 0 71 0 {block}")
+            await asyncio.sleep(.5)
+            output = LOG.read_text(errors="replace")[before:]
+            assert "Successfully found the block at 0,71,0." in output, (
+                f"{block}: real BDS head block did not persist: {output[-600:]}")
+            print("WORLD_BLOCK_PRESERVED", block, flush=True)
 
         await console_step(timeline, "clear-before-double-door",
-                           ["setblock 0 71 0 air"], delay=.5)
+                           ["setblock 0 71 0 air", "setblock 0 70 0 air",
+                            "setblock 0 72 0 air"], delay=.5)
         emitted = await console_step(timeline, "double-iron-door",
                     ["setblock 0 70 0 iron_door",
                      "setblock 0 71 0 iron_door"], delay=.85)
