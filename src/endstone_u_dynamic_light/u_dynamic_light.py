@@ -51,6 +51,7 @@ class u_dynamic_light(Plugin):
     })
     _LIGHT_HORIZONTAL = ((1, 0), (-1, 0), (0, 1), (0, -1))
     _LIGHT_REAPPLY_TICKS = 20
+    _LIGHT_MAX_SOURCES = 3
 
     def __init__(self):
         super().__init__()
@@ -462,31 +463,52 @@ class u_dynamic_light(Plugin):
         bs.write_unsigned_varint(0)  # Main block layer only
         player.send_packet(21, bs.get_and_release_data())
 
-    def _restore_light(self, player: Player, record: dict) -> None:
+    def _restore_light(self, player: Player, record: dict, pos=None) -> None:
         if player.dimension.name != record["dim"].name:
             return
-        # Read now, not when the light was placed: a real block may have changed.
-        block = record["dim"].get_block_at(*record["pos"])
-        self._send_block(player, record["pos"], block.data.runtime_id)
+        # Restore the *current* server block, not a snapshot from the original
+        # fake placement; changes made while the light was active must survive.
+        pos = record["pos"] if pos is None else pos
+        block = record["dim"].get_block_at(*pos)
+        self._send_block(player, list(pos), block.data.runtime_id)
+
+    def _update_lights(self, player: Player, positions, dim: Dimension, runtime_id: int) -> None:
+        old = self.recorder.get(player.name)
+        # UpdateBlock packets do not carry dimension identity.
+        if old is not None and old["dim"].name != dim.name:
+            old = None
+        old_sources = old["sources"] if old is not None else {}
+        new_sources = {}
+        # New lights first, old restores afterwards: never create a dark
+        # interval during a move or when light intensity changes.
+        for pos in positions:
+            key = tuple(pos)
+            last_tick = old_sources.get(key)
+            if (last_tick is None or old["runtime_id"] != runtime_id
+                    or self._light_tick - last_tick >= self._LIGHT_REAPPLY_TICKS):
+                self._send_block(player, list(pos), runtime_id)
+                last_tick = self._light_tick
+            new_sources[key] = last_tick
+
+        if old is not None:
+            for pos in old_sources:
+                if pos not in new_sources:
+                    self._restore_light(player, old, pos)
+
+        self.recorder[player.name] = {
+            "pos": list(positions[0]), "dim": dim, "runtime_id": runtime_id,
+            "sent_tick": new_sources[tuple(positions[0])],
+            "sources": new_sources,
+        }
 
     def light_on(self, player: Player, pos: list, dim: Dimension, runtime_id: int) -> None:
-        old = self.recorder.get(player.name)
-        # Place the new light first. A brightness-only change must not then
-        # restore the same coordinate, which would erase the replacement.
-        self._send_block(player, pos, runtime_id)
-        self.recorder[player.name] = {
-            "pos": pos,
-            "dim": dim,
-            "runtime_id": runtime_id,
-            "sent_tick": self._light_tick,
-        }
-        if old is not None and old["pos"] != pos:
-            self._restore_light(player, old)
+        self._update_lights(player, [pos], dim, runtime_id)
 
     def light_off(self, player: Player) -> None:
         old = self.recorder.pop(player.name, None)
         if old is not None:
-            self._restore_light(player, old)
+            for pos in old["sources"]:
+                self._restore_light(player, old, pos)
 
     def _find_light_position(self, player: Player):
         location = player.location
@@ -495,8 +517,10 @@ class u_dynamic_light(Plugin):
         head_type = dim.get_block_at(*head).type
         if head_type == "minecraft:air":
             return head
-        if head_type not in self._LIGHT_SEARCH_PASS_THROUGH:
-            return None
+        # A partial block (e.g. iron bars or a door) can occupy the same
+        # BlockPos as a nearby player. Check adjacent *air* regardless of the
+        # head block type; only known passable blocks permit deeper traversal.
+        head_traversable = head_type in self._LIGHT_SEARCH_PASS_THROUGH
 
         # The player's own foot cell produces less displaced light than an
         # overhead/side cell when stepping into grass or shallow water.
@@ -538,11 +562,89 @@ class u_dynamic_light(Plugin):
                 if pos != old_pos and dim.get_block_at(*pos).type == "minecraft:air":
                     return pos
 
-        if above_type in self._LIGHT_SEARCH_PASS_THROUGH:
+        if head_traversable and above_type in self._LIGHT_SEARCH_PASS_THROUGH:
             second_above = [head[0], head[1] + 2, head[2]]
             if dim.get_block_at(*second_above).type == "minecraft:air":
                 return second_above
         return None
+
+    def _find_light_positions(self, player: Player):
+        location = player.location
+        head = (math.floor(location.x), math.floor(location.y + 1), math.floor(location.z))
+        dim = player.dimension
+        head_type = dim.get_block_at(*head).type
+        if head_type == "minecraft:air":
+            return [list(head)]
+
+        # Direct neighbours only; a diagonal requires an air passage through
+        # an orthogonal neighbour. Keep existing anchors during movement.
+        offsets = [(0, -1, 0)]
+        offsets.extend((dx, 0, dz) for dx, dz in self._LIGHT_HORIZONTAL)
+        offsets.append((0, 1, 0))
+        offsets.extend((dx, -1, dz) for dx, dz in self._LIGHT_HORIZONTAL)
+        offsets.extend((dx, dy, dz) for dy in (0, -1)
+                       for dx in (-1, 1) for dz in (-1, 1))
+        permitted = {(head[0]+dx, head[1]+dy, head[2]+dz) for dx,dy,dz in offsets}
+        seen_types = {head: head_type}
+
+        def block_type(pos):
+            if pos not in seen_types:
+                seen_types[pos] = dim.get_block_at(*pos).type
+            return seen_types[pos]
+
+        def air_candidate(pos):
+            if pos not in permitted or block_type(pos) != "minecraft:air":
+                return False
+            dx, dy, dz = (pos[0] - head[0], pos[1] - head[1], pos[2] - head[2])
+            if dx and dz:
+                via_x = (head[0] + dx, head[1] + dy, head[2])
+                via_z = (head[0], head[1] + dy, head[2] + dz)
+                if (block_type(via_x) != "minecraft:air"
+                        and block_type(via_z) != "minecraft:air"):
+                    return False
+            return True
+
+        old = self.recorder.get(player.name)
+        old_sources = (old["sources"] if old is not None and old["dim"].name == dim.name
+                       else {})
+        # A fully valid set should not scan the neighbourhood or bounce
+        # between equally good positions every tick.
+        if len(old_sources) == self._LIGHT_MAX_SOURCES and all(
+                air_candidate(pos) for pos in old_sources):
+            return [list(pos) for pos in old_sources]
+
+        primary = self._find_light_position(player)
+        result = []
+        used = set()
+        if primary is not None:
+            key = tuple(primary)
+            result.append(key)
+            used.add(key)
+
+        for pos in old_sources:
+            if pos not in used and air_candidate(pos):
+                result.append(pos)
+                used.add(pos)
+                if len(result) == self._LIGHT_MAX_SOURCES:
+                    return [list(p) for p in result]
+
+        for dx, dy, dz in offsets:
+            pos = (head[0] + dx, head[1] + dy, head[2] + dz)
+            if pos not in used and air_candidate(pos):
+                result.append(pos)
+                used.add(pos)
+                if len(result) == self._LIGHT_MAX_SOURCES:
+                    return [list(p) for p in result]
+
+        # Preserve the two-high water/vegetation escape when no close air
+        # exists. Never jump over an unknown solid or a blocked diagonal.
+        above = (head[0], head[1] + 1, head[2])
+        if (head_type in self._LIGHT_SEARCH_PASS_THROUGH
+                and block_type(above) in self._LIGHT_SEARCH_PASS_THROUGH):
+            far_above = (head[0], head[1] + 2, head[2])
+            if block_type(far_above) == "minecraft:air":
+                result.append(far_above)
+        return [list(p) for p in result]
 
     def light_manage(self) -> None:
         self._light_tick += self.config_data["refresh_tick"]
@@ -563,8 +665,8 @@ class u_dynamic_light(Plugin):
                 self.light_off(player)
                 continue
 
-            pos = self._find_light_position(player)
-            if pos is None:
+            positions = self._find_light_positions(player)
+            if not positions:
                 self.light_off(player)
                 continue
 
@@ -575,18 +677,7 @@ class u_dynamic_light(Plugin):
                 ).runtime_id
                 self._light_runtime_ids[level] = runtime_id
 
-            old = self.recorder.get(player.name)
-            if old is not None and (
-                old["pos"] == pos
-                and old["dim"].name == player.dimension.name
-                and old["runtime_id"] == runtime_id
-                and self._light_tick - old["sent_tick"] < self._LIGHT_REAPPLY_TICKS
-            ):
-                # One stationary player must not starve the rest of the loop.
-                continue
-            # An occasional direct reapply recovers from normal chunk/block
-            # packets overwriting the fake light. No clear/recreate cycle.
-            self.light_on(player, pos, player.dimension, runtime_id)
+            self._update_lights(player, positions, player.dimension, runtime_id)
 
     # Get text
     def get_text(self, player: Player, text_key: str) -> str:

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "endstone-u-dynamic-light"
-version = "260522.post2"
+version = "260522.post3"
 requires-python = ">=3.11,<3.16"
 description = "Light on!!!"
 dependencies = [
