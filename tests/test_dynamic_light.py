@@ -202,14 +202,14 @@ class DynamicLightTests(unittest.TestCase):
         self.assertEqual(self.packets(), [((0, 65, 0), 114)] * 2)
         self.assertEqual(self.plugin.server.created, ["minecraft:light_block_14"])
 
-    def test_tall_grass_uses_air_above_without_modifying_plants(self):
+    def test_tall_grass_uses_nearby_air_without_modifying_plants(self):
         self.dim.set((0, 64, 0), "minecraft:tall_grass")
         self.dim.set((0, 65, 0), "minecraft:tall_grass")
         before = dict(self.dim.blocks)
         self.plugin.light_manage()
-        self.assertEqual(self.packets(), [((0, 66, 0), 114)])
+        self.assertEqual(self.packets(), [((1, 65, 0), 114)])
         self.assertEqual(self.dim.blocks, before)
-        self.assertEqual(len(self.dim.reads), 2)
+        self.assertLessEqual(len(self.dim.reads), 8)
 
     def test_single_block_grass_keeps_original_head_position(self):
         self.dim.set((0, 64, 0), "minecraft:short_grass")
@@ -223,14 +223,17 @@ class DynamicLightTests(unittest.TestCase):
                 self.player.packets.clear()
                 self.dim.set((0, 65, 0), "minecraft:" + block)
                 self.plugin.light_manage()
-                self.assertEqual(self.packets(), [((0, 66, 0), 114)])
+                self.assertEqual(self.packets(), [((0, 64, 0), 114)])
                 self.assertEqual(self.dim.blocks[(0, 65, 0)].type, "minecraft:" + block)
 
     def test_two_cell_vertical_ray_has_bounded_read_count(self):
         self.dim.set((0, 65, 0), "minecraft:vine")
+        self.dim.set((0, 64, 0), "minecraft:stone")
+        for dx, dz in self.plugin._LIGHT_HORIZONTAL:
+            self.dim.set((dx, 65, dz), "minecraft:stone")
         self.dim.set((0, 66, 0), "minecraft:vine")
         self.assertEqual(self.plugin._find_light_position(self.player), [0, 67, 0])
-        self.assertEqual(len(self.dim.reads), 3)
+        self.assertLessEqual(len(self.dim.reads), 8)
 
     def test_solid_blocks_stop_rays_and_are_never_skipped(self):
         self.dim.set((0, 65, 0), "minecraft:tall_grass")
@@ -241,19 +244,84 @@ class DynamicLightTests(unittest.TestCase):
         self.assertLessEqual(len(self.dim.reads), 8)
 
     def test_enclosed_water_does_not_become_a_fake_light(self):
-        self.dim.set((0, 65, 0), "minecraft:water")
-        for ray in self.plugin._LIGHT_SEARCH_RAYS:
-            for dx, dy, dz in ray:
+        for dy in (-1, 0, 1, 2):
+            self.dim.set((0, 65 + dy, 0), "minecraft:water")
+        for dx, dz in self.plugin._LIGHT_HORIZONTAL:
+            for dy in (-1, 0):
                 self.dim.set((dx, 65 + dy, dz), "minecraft:water")
         self.plugin.light_manage()
         self.assertEqual(self.packets(), [])
-        self.assertEqual(len(self.dim.reads), 8)
+        self.assertEqual(len(self.dim.reads), 12)
 
     def test_unknown_obstruction_fails_closed(self):
         self.dim.set((0, 65, 0), "custom:passable_block")
         self.plugin.light_manage()
         self.assertEqual(self.packets(), [])
         self.assertEqual(len(self.dim.reads), 1)
+
+    def test_offhand_command_remains_compatible_with_legacy_air_item(self):
+        command = types.SimpleNamespace(name="offhand")
+        self.player.inventory.item_in_off_hand = FakeItem("minecraft:air")
+        self.plugin.on_command(self.player, command, [])
+        self.assertEqual(self.player.inventory.item_in_off_hand.type.id, "minecraft:torch")
+        self.assertIsNone(self.player.inventory.item_in_main_hand)
+
+    def test_feet_air_is_preferred_over_overhead_water_exit(self):
+        self.dim.set((0, 65, 0), "minecraft:water")
+        self.plugin.light_manage()
+        self.assertEqual(self.packets(), [((0, 64, 0), 114)])
+        self.assertEqual(len(self.dim.reads), 2)
+
+    def test_foot_level_side_exit_when_head_sides_are_solid(self):
+        self.dim.set((0, 65, 0), "minecraft:tall_grass")
+        self.dim.set((0, 64, 0), "minecraft:tall_grass")
+        self.dim.set((0, 66, 0), "minecraft:stone")
+        for dx, dz in self.plugin._LIGHT_HORIZONTAL:
+            self.dim.set((dx, 65, dz), "minecraft:stone")
+        self.plugin.light_manage()
+        self.assertEqual(self.packets(), [((1, 64, 0), 114)])
+        self.assertLessEqual(len(self.dim.reads), 12)
+
+    def test_keeps_previous_equally_close_air_anchor_when_another_opens(self):
+        self.dim.set((0, 65, 0), "minecraft:tall_grass")
+        self.dim.set((0, 64, 0), "minecraft:tall_grass")
+        self.dim.set((1, 65, 0), "minecraft:stone")
+        self.plugin.light_manage()
+        self.assertEqual(self.packets(), [((-1, 65, 0), 114)])
+        self.player.packets.clear()
+        self.dim.set((1, 65, 0), "minecraft:air")
+        self.plugin.light_manage()
+        self.assertEqual(self.packets(), [])
+        self.assertEqual(self.plugin.recorder[self.player.name]["pos"], [-1, 65, 0])
+
+    def test_offhand_command_accepts_new_endstone_empty_slot_semantics(self):
+        command = types.SimpleNamespace(name="offhand")
+        self.assertIsNone(self.player.inventory.item_in_off_hand)
+        self.plugin.on_command(self.player, command, [])
+        self.assertEqual(self.player.inventory.item_in_off_hand.type.id, "minecraft:torch")
+        self.assertIsNone(self.player.inventory.item_in_main_hand)
+
+    def test_steady_displaced_light_checks_only_head_feet_and_anchor(self):
+        self.dim.set((0, 65, 0), "minecraft:water")
+        self.dim.set((0, 64, 0), "minecraft:water")
+        self.plugin.light_manage()
+        self.dim.reads.clear()
+        self.player.packets.clear()
+        self.plugin.light_manage()
+        self.assertEqual(self.packets(), [])
+        self.assertEqual(len(self.dim.reads), 3)
+
+    def test_displaced_overhead_light_falls_back_when_old_air_fills(self):
+        self.dim.set((0, 65, 0), "minecraft:water")
+        self.dim.set((0, 64, 0), "minecraft:stone")
+        for dx, dz in self.plugin._LIGHT_HORIZONTAL:
+            self.dim.set((dx, 65, dz), "minecraft:stone")
+        self.plugin.light_manage()
+        self.assertEqual(self.packets(), [((0, 66, 0), 114)])
+        self.player.packets.clear()
+        self.dim.set((0, 66, 0), "minecraft:water", 777)
+        self.plugin.light_manage()
+        self.assertEqual(self.packets(), [((0, 67, 0), 114), ((0, 66, 0), 777)])
 
     def test_movement_places_new_light_before_restoring_current_real_block(self):
         self.plugin.light_manage()

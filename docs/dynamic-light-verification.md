@@ -8,17 +8,22 @@ server blocks, inventories, recipes, or item brightness values. Two players at
 the same coordinate have independent client state.
 
 - Every online player is processed, even when an earlier player's light is unchanged.
-- The original head cell is preferred. If it contains a supported plant or water,
-  the search checks up to two cells above, the four directly adjacent horizontal
-  cells, then the feet cell. It reads at most eight candidates per holder per
-  update; an ordinary air-head case reads one. An unknown or solid block stops
-  that search direction. Only exact `minecraft:air` can host the fake light.
-- The explicit traversal list covers tall/short grass, ferns, tall flowers, vines,
-  glow lichen, seagrass/kelp, and water. It is deliberately not a generic
-  passability detector: Endstone exposes no collision/passability query. Unknown
-  custom blocks, doors, slabs, etc. are not traversed. Fully submerged/enclosed
-  holders without nearby air still get no light. Plants and water are never
-  replaced, including client-side.
+- The original air head cell is preferred. If a supported passable block occupies
+  it, the algorithm first checks the player's feet; this avoids moving a light
+  upwards whenever the player enters vegetation or shallow water. If the feet
+  are also obstructed, it looks for air beside the head, one cell above, beside
+  the feet when those are passable, then up to two cells above. Real non-air
+  blocks are never overwritten, even in a client-only packet.
+- While the player remains in a passable obstruction, an equally close previous
+  air anchor is preferred. Most stationary obstructed updates read only the
+  head, feet and previous anchor (three reads), and ordinary unobstructed
+  updates read one. A fully obstructed search examines at most 12 cells;
+  unknown/solid blocks stop traversal.
+- The known passable set includes vegetation, vines, water, cobwebs and some
+  other non-solid plants. Endstone does not expose a generic collision query;
+  arbitrary third-party passable blocks and completely enclosed water still
+  cannot be illuminated without a client-side block replacement or custom
+  rendering. These cases are not claimed as fixed.
 - A moved light is sent before its old coordinate is restored. Brightness changes
   at the same coordinate need one overwrite, with no intervening air packet.
   Restoration reads the current world block's complete runtime ID, preserving
@@ -50,12 +55,12 @@ python -m build
 The tests call the actual plugin methods and form/event callbacks through a small
 Endstone API double. Packet serialization uses the real `mcbe-binarystream`
 2.1.0 dependency, including a byte-level golden for a negative-height signed position.
-They cover two players with one stationary, tall/short vegetation, water, bounded
-search and solid barriers, brightness changes, coincident self-only sources,
+They cover two players with one stationary, tall/short vegetation, water, foot-first
+air anchoring, stable anchor reuse, bounded search and solid barriers, brightness changes, coincident self-only sources,
 current-state restoration, dimension/quit/rejoin/disable cleanup, refresh interval
 saving/rescheduling, failed-save/scheduling retries, and invalid form input. CI builds one universal wheel and source distribution, then installs that exact
 wheel and its real dependency on Python 3.11, 3.12, 3.13, 3.14, and 3.15 to run
-the same 30 tests. The release is blocked unless every matrix entry passes.
+the same 37 tests. The release is blocked unless every matrix entry passes.
 The package declares `>=3.11,<3.16` and pins `mcbe-binarystream==2.1.0` to the
 verified serializer version. This Python matrix does not establish that every
 Endstone binary distribution embeds each supported Python version.
@@ -68,9 +73,9 @@ the reported Endstone 0.11.14 / Bedrock 1.26.52.3 environment. It does not add a
 legacy unsigned-Y protocol path. Endstone API calls/events were checked against
 v0.11.3 source; `api_version` remains 0.11.
 
-Unit tests and a wheel build do not establish client-rendering behavior. No live
-Bedrock client/server test or deployment is included. Before deploying widely,
-test with the actual client/server versions:
+Unit tests and a wheel build do not establish client-rendering behavior. EndPilot headless tests verify actual UpdateBlockPacket receipt on test BDS
+26.65 and 26.71. They do not render pixels or establish that client lighting
+looks smooth. Before deploying widely, test with a graphical client:
 
 1. At night, hold a torch and walk/sprint/jump between open ground, one-block
    grass, two-block grass, ferns, tall flowers, and a water edge. Check for visible
@@ -91,8 +96,8 @@ Nearby reads use Endstone's world API; it does not expose general world-height
 bounds or guaranteed unloaded-block behavior. Custom-height dimensions, extreme
 world boundaries, custom passable blocks, and client chunk-arrival timing still
 need server-specific testing. A displaced air light can have a slightly different
-illumination shape from a head-position light; complete flicker removal is not
-claimed without that live check.
+illumination shape from a head-position light. Equal-distance stickiness reduces
+packet churn but cannot guarantee even lighting in narrow or fully submerged spaces.
 
 ## API/protocol references
 
