@@ -107,6 +107,10 @@ async def main():
                 # Bottom has solid foundation at y=69.
                 placement = ["setblock 0 70 0 iron_door",
                              "setblock 0 71 0 iron_door"]
+            elif block == "oak_trapdoor":
+                # Default direction=0 attaches to west-side support.
+                placement = ["setblock -1 71 0 stone",
+                             "setblock 0 71 0 oak_trapdoor"]
             else:
                 placement = [f"setblock 0 71 0 {block}"]
             emitted = await console_step(timeline, block, placement, delay=1.2)
@@ -150,11 +154,10 @@ async def main():
 
         # The server should still hold the original iron door block. BDS
         # console logs confirm real world state, distinct from client fakes.
-        send_console("testforblock 0 71 0 iron_door")
-        await asyncio.sleep(0.5)
-        log = LOG.read_text(errors="replace")
-        assert "Successfully found the block at 0,71,0." in log, (
-            "BDS did not confirm original iron door at 0,71,0; check server log")
+        reply = await bot.execute_command(
+            "/testforblock 0 71 0 iron_door", timeout=8)
+        message = str(reply.body.message)
+        assert "commands.testforblock.success" in message, message
         print("REAL_WORLD_BLOCK_PRESERVED", flush=True)
         print("TOTAL_LIGHT_PACKETS",
               sum(1 for p in timeline.received("UpdateBlockPacket")
