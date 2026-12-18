@@ -253,11 +253,36 @@ class DynamicLightTests(unittest.TestCase):
         self.assertEqual(self.packets(), [])
         self.assertEqual(len(self.dim.reads), 12)
 
-    def test_unknown_obstruction_fails_closed(self):
+    def test_iron_bars_head_keeps_light_at_air_feet(self):
+        self.plugin.light_manage()
+        self.player.packets.clear()
+        self.dim.set((0, 65, 0), "minecraft:iron_bars", 777)
+        self.plugin.light_manage()
+        self.assertEqual(self.packets(), [((0, 64, 0), 114), ((0, 65, 0), 777)])
+        self.assertEqual(self.dim.blocks[(0, 65, 0)].type, "minecraft:iron_bars")
+
+    def test_iron_door_head_and_feet_uses_adjacent_air(self):
+        for y in (64, 65):
+            self.dim.set((0, y, 0), "minecraft:iron_door")
+        self.plugin.light_manage()
+        self.assertEqual(self.packets(), [((1, 65, 0), 114)])
+        self.assertEqual(self.dim.blocks[(0, 65, 0)].type, "minecraft:iron_door")
+        self.assertEqual(self.dim.blocks[(0, 64, 0)].type, "minecraft:iron_door")
+
+    def test_unknown_block_does_not_black_out_air_at_feet(self):
         self.dim.set((0, 65, 0), "custom:passable_block")
         self.plugin.light_manage()
-        self.assertEqual(self.packets(), [])
-        self.assertEqual(len(self.dim.reads), 1)
+        self.assertEqual(self.packets(), [((0, 64, 0), 114)])
+        self.assertEqual(len(self.dim.reads), 2)
+
+    def test_unknown_head_never_traverses_other_blocks(self):
+        self.dim.set((0, 65, 0), "minecraft:stone")
+        self.dim.set((0, 64, 0), "minecraft:stone")
+        for dx, dz in self.plugin._LIGHT_HORIZONTAL:
+            self.dim.set((dx, 65, dz), "minecraft:stone")
+        self.dim.set((0, 66, 0), "minecraft:water")
+        self.assertIsNone(self.plugin._find_light_position(self.player))
+        self.assertNotIn((0, 67, 0), self.dim.reads)
 
     def test_offhand_command_remains_compatible_with_legacy_air_item(self):
         command = types.SimpleNamespace(name="offhand")
@@ -336,8 +361,10 @@ class DynamicLightTests(unittest.TestCase):
         self.player.packets.clear()
         self.dim.set((0, 65, 0), "minecraft:stone", 888)
         self.plugin.light_manage()
-        self.assertEqual(self.packets(), [((0, 65, 0), 888)])
-        self.assertNotIn(self.player.name, self.plugin.recorder)
+        # Never overwrite the stone; move the fake light to genuine air.
+        self.assertEqual(self.packets(), [((0, 64, 0), 114), ((0, 65, 0), 888)])
+        self.assertEqual(self.plugin.recorder[self.player.name]["pos"], [0, 64, 0])
+        self.assertEqual(self.dim.blocks[(0, 65, 0)].type, "minecraft:stone")
 
     def test_brightness_change_same_position_does_not_clear_replacement(self):
         self.plugin.light_manage()

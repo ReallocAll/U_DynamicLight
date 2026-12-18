@@ -8,11 +8,14 @@ server blocks, inventories, recipes, or item brightness values. Two players at
 the same coordinate have independent client state.
 
 - Every online player is processed, even when an earlier player's light is unchanged.
-- The original air head cell is preferred. If a supported passable block occupies
-  it, the algorithm first checks the player's feet; this avoids moving a light
+- The original air head cell is preferred. If a non-air block occupies it,
+  including iron bars, iron doors or custom blocks, the algorithm first checks
+  the player's feet; this avoids moving a light
   upwards whenever the player enters vegetation or shallow water. If the feet
   are also obstructed, it looks for air beside the head, one cell above, beside
-  the feet when those are passable, then up to two cells above. Real non-air
+  the feet when those are passable, then up to two cells above only if the head
+  itself is a known passable block. Unknown and solid blocks never permit deeper
+  traversal. Real non-air
   blocks are never overwritten, even in a client-only packet.
 - While the player remains in a passable obstruction, an equally close previous
   air anchor is preferred. Most stationary obstructed updates read only the
@@ -60,7 +63,7 @@ air anchoring, stable anchor reuse, bounded search and solid barriers, brightnes
 current-state restoration, dimension/quit/rejoin/disable cleanup, refresh interval
 saving/rescheduling, failed-save/scheduling retries, and invalid form input. CI builds one universal wheel and source distribution, then installs that exact
 wheel and its real dependency on Python 3.11, 3.12, 3.13, 3.14, and 3.15 to run
-the same 37 tests. The release is blocked unless every matrix entry passes.
+the same 40 tests. The release is blocked unless every matrix entry passes.
 The package declares `>=3.11,<3.16` and pins `mcbe-binarystream==2.1.0` to the
 verified serializer version. This Python matrix does not establish that every
 Endstone binary distribution embeds each supported Python version.

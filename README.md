@@ -23,7 +23,9 @@
 <summary>Check your Endstone's version</summary>
 
 * **This fork: Endstone API 0.11 / Bedrock protocol 944+ (1.26.14+)**
-  * Development version `260522.post2`: closer, stable light placement in
+  * Development version `260522.post3`: avoid light blackout when a player's
+    head BlockPos overlaps iron bars, iron doors or other non-air blocks.
+  * `260522.post2`: closer, stable light placement in
     passable blocks and compatibility with Endstone's empty offhand API.
   * [260522.post1](https://github.com/ReallocAll/U_DynamicLight/releases/tag/v260522.post1)
   * Python 3.11–3.15; universal `py3-none-any` wheel

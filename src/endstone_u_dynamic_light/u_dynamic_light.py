@@ -495,8 +495,10 @@ class u_dynamic_light(Plugin):
         head_type = dim.get_block_at(*head).type
         if head_type == "minecraft:air":
             return head
-        if head_type not in self._LIGHT_SEARCH_PASS_THROUGH:
-            return None
+        # A partial block (e.g. iron bars or a door) can occupy the same
+        # BlockPos as a nearby player. Check adjacent *air* regardless of the
+        # head block type; only known passable blocks permit deeper traversal.
+        head_traversable = head_type in self._LIGHT_SEARCH_PASS_THROUGH
 
         # The player's own foot cell produces less displaced light than an
         # overhead/side cell when stepping into grass or shallow water.
@@ -538,7 +540,7 @@ class u_dynamic_light(Plugin):
                 if pos != old_pos and dim.get_block_at(*pos).type == "minecraft:air":
                     return pos
 
-        if above_type in self._LIGHT_SEARCH_PASS_THROUGH:
+        if head_traversable and above_type in self._LIGHT_SEARCH_PASS_THROUGH:
             second_above = [head[0], head[1] + 2, head[2]]
             if dim.get_block_at(*second_above).type == "minecraft:air":
                 return second_above
