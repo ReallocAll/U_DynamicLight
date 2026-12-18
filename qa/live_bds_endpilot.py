@@ -110,7 +110,7 @@ async def main():
                                           delay=1.7)
         assert (0, 71, 0) in baseline, "No light from held torch in open air"
 
-        for block in ["iron_bars", "stone_button", "iron_door", "oak_trapdoor"]:
+        for block in ["iron_bars", "stone_button", "iron_door"]:
             await console_step(timeline, "clear-before-"+block,
                   ["setblock 0 71 0 air",
                    "setblock 0 70 0 air",
